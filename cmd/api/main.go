@@ -9,6 +9,9 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/albionmaksbad-jpg/distributed-job-queue/internal/api"
+	"github.com/albionmaksbad-jpg/distributed-job-queue/internal/storage"
 )
 
 func main() {
@@ -16,8 +19,23 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
+	dsn := os.Getenv("database_url")
+	if dsn == "" {
+		dsn = "postgres://jobs:jobs@localhost:5432/jobs?sslmode=disable"
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	dbctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	store, err := storage.Open(dbctx, dsn)
+	cancel()
+	if err != nil {
+		slog.Error("database connection failed", "error", err)
+		os.Exit(1)
+	}
+	defer store.Close()
 
 	mux := http.NewServeMux()
+	mux.Handle("/", api.NewHandler(store))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -27,9 +45,6 @@ func main() {
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	go func() {
 		<-ctx.Done()
